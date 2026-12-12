@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Code Memory</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="root">
+        <select id="root" title="Code base"></select>
+        <button id="open" class="ghost">Open folder…</button>
+      </div>
+      <div class="status"><span id="facts" class="facts"></span></div>
+      <div class="actions">
+        <button id="newTop" class="ghost" title="Add a top-level system">+ System</button>
+        <button id="checkStale" class="ghost" title="Compare every linked node with the code (loads Code Intel)">Check stale</button>
+      </div>
+    </header>
+    <div id="notice" class="notice" hidden></div>
+    <main class="main">
+      <aside class="side">
+        <input id="search" type="search" placeholder="Search the memory…" autocomplete="off" spellcheck="false" />
+        <div id="tree" class="tree"></div>
+      </aside>
+      <section id="detail" class="detail">
+        <div class="empty">
+          <h2>What the code base means, tied to the code</h2>
+          <p>A tree of small notes: systems, their parts, why they are built so. Agents read it one node at a time with <b>code-memory_open</b> and write it with <b>code-memory_write</b>.</p>
+          <p class="muted">Each node can link the code it is about. When that code changes, the node is marked <span class="badge stale">stale</span> until someone checks it, so the memory cannot quietly go out of date.</p>
+          <p class="muted" id="featureNote"></p>
+        </div>
+      </section>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

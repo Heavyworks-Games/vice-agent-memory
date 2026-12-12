@@ -1,0 +1,24 @@
+{
+  "id": "code-memory",
+  "name": "Code Memory",
+  "version": "0.1.0",
+  "description": "Long-term memory of a code base for AI agents: a tree of small notes (what each system does and why) tied to the code. Agents walk it one node at a time; a note whose code changed is flagged stale instead of silently going out of date.",
+  "author": "HeavyWorks Games",
+  "icon": "icon.svg",
+  "repository": "https://github.com/Heavyworks-Games/vice-code-memory",
+  "backend": "backend.js",
+  "backgroundStart": true,
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Code Memory"
+  },
+  "titlebar": {
+    "title": "Code Memory",
+    "pinned": false
+  },
+  "permissions": [],
+  "uses": ["agent-tools", "code-intel"],
+  "engines": {
+    "vice": ">=0.2.0"
+  }
+}

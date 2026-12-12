@@ -1,0 +1,370 @@
+'use strict';
+// Code Memory for Vice: what the code base means, kept as a tree of small nodes tied to the code.
+// Agents walk it top-down (one node per answer, within a budget); a node whose code changed since it
+// was written is marked stale. The structure of the code itself comes from Code Intel, not from here.
+
+const vice = require('vice');
+const { app, ipcMain, dialog } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { MemoryStore, freshness } = require('./lib/store');
+const view = require('./lib/view');
+
+const send = (ch, payload) => {
+  try {
+    vice.ui.send(ch, payload);
+  } catch {
+    /* no tab open */
+  }
+};
+const avail = (id) => {
+  try {
+    return !!(vice.modules && vice.modules.isAvailable(id));
+  } catch {
+    return false;
+  }
+};
+
+// ------------------------------------------------------------------ stores (one per code base)
+
+const stores = new Map();
+const keyOf = (root) => path.resolve(root).toLowerCase();
+
+function storeFor(root) {
+  const k = keyOf(root);
+  let s = stores.get(k);
+  if (!s) {
+    const file = path.join(vice.dataDir, 'memory', `${crypto.createHash('sha1').update(k).digest('hex').slice(0, 16)}.json`);
+    s = new MemoryStore({ file, root, onChange: (node, why) => send('changed', { root, id: node && node.id, why }) });
+    stores.set(k, s);
+    const roots = vice.storage.get('roots', []).filter((r) => keyOf(r) !== k);
+    roots.unshift(root);
+    vice.storage.set('roots', roots.slice(0, 20));
+  }
+  return s;
+}
+
+const flushAll = () => {
+  for (const s of stores.values()) {
+    try {
+      s.flush();
+    } catch (err) {
+      vice.log('saving memory failed:', err.message);
+    }
+  }
+};
+if (app && typeof app.on === 'function') app.on('before-quit', flushAll);
+process.on('exit', flushAll);
+
+// ------------------------------------------------------------------ the code base of a session
+
+function gitRoot(dir) {
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (path.dirname(d) === d) return null;
+  }
+}
+
+async function withCwd(meta = {}) {
+  if (meta.cwd || !meta.sessionId || !vice.sessions || typeof vice.sessions.get !== 'function') return meta;
+  try {
+    const s = await vice.sessions.get(meta.sessionId);
+    return s && s.cwd ? { ...meta, cwd: s.cwd } : meta;
+  } catch {
+    return meta;
+  }
+}
+
+async function rootOf(args, meta) {
+  const start = args.root || (await withCwd(meta)).cwd;
+  if (!start) throw new Error('The project folder of this session is not known: pass root.');
+  if (avail('code-intel')) {
+    try {
+      const r = await vice.modules.call('code-intel', 'rootFor', [start], { timeoutMs: 10_000 });
+      if (r) return r;
+    } catch {
+      /* fall back */
+    }
+  }
+  return gitRoot(start) || path.resolve(start);
+}
+
+// ------------------------------------------------------------------ the code (through Code Intel, optional)
+
+/** Current hashes of these symbol ids, or null when they cannot be checked (no Code Intel, or not loaded and start=false). */
+async function currentHashes(root, ids, { start = false } = {}) {
+  if (!ids.length) return {};
+  if (!avail('code-intel')) return null;
+  try {
+    if (!start) {
+      const st = await vice.modules.call('code-intel', 'status', [root], { timeoutMs: 5_000 });
+      if (!st || st.state !== 'ready') return null;
+    }
+    return await vice.modules.call('code-intel', 'hashes', [root, ids], { timeoutMs: 5 * 60_000 });
+  } catch (err) {
+    vice.log('hash check skipped:', err.message);
+    return null;
+  }
+}
+
+/** Names / ids to anchored symbols { id, display, kind, file, hash }. Ambiguous or unknown names are errors. */
+async function resolveSymbols(root, refs) {
+  if (!refs.length) return [];
+  if (!avail('code-intel')) throw new Error('Linking code needs the Code Intel module (install it, or leave symbols out).');
+  const list = await vice.modules.call('code-intel', 'resolve', [root, refs], { timeoutMs: 5 * 60_000 });
+  const bad = list.filter((r) => r.error);
+  if (bad.length) {
+    throw new Error(
+      bad
+        .map((b) => `${b.query}: ${b.error}${b.candidates ? `\n${b.candidates.map((c) => `  ${c.display}  ${c.file}:${c.line}  id ${c.id}`).join('\n')}` : ''}`)
+        .join('\n') + '\nNothing was written. Pass ids for these.',
+    );
+  }
+  const out = [];
+  for (const r of list) for (const x of r.symbols || [r]) if (!out.some((o) => o.id === x.id)) out.push({ id: x.id, display: x.display, kind: x.kind, file: x.file, hash: x.hash });
+  return out;
+}
+
+async function freshnessMap(root, store, nodes, opts) {
+  const ids = store.allSymbolIds(nodes);
+  const current = await currentHashes(root, ids, opts);
+  const map = new Map(nodes.map((n) => [n.id, freshness(n, current)]));
+  return { map, checked: current !== null };
+}
+
+// ------------------------------------------------------------------ agent tools
+
+const arr = (v) => (Array.isArray(v) ? v : v === undefined || v === null || v === '' ? [] : String(v).split(',').map((s) => s.trim()).filter(Boolean));
+const ROOT = { type: 'string', description: "The code base folder. Default: the session's project." };
+const NODE = { type: 'string', description: 'A node path ("Mesh Generation / Unity mesh") or id. Empty = the top.' };
+
+const TOOLS = [
+  {
+    name: 'open',
+    description:
+      "Long-term memory of this code base (what systems do and why), as a tree. Returns ONE node: its summary, note, the code it is about (marked STALE if that code changed since), and the titles of its parts. Start at the top and go down only the branch you need; never the whole tree. Read it before working on a system you don't know.",
+    inputSchema: {
+      type: 'object',
+      properties: { node: NODE, full: { type: 'boolean', description: 'Show the whole note.' }, budget: { type: 'number', description: 'Max tokens for the answer (default 400).' }, root: ROOT },
+    },
+  },
+  {
+    name: 'find',
+    description: 'Search the code memory (titles, summaries, notes, linked symbol names). Returns node paths to open.',
+    inputSchema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' }, root: ROOT }, required: ['query'] },
+  },
+  {
+    name: 'write',
+    description:
+      'Add or change a node of the code memory: what a system / part is for, why it is built so, pitfalls. Keep nodes small (summary ≤ 280 chars, note ≤ 4000): split big topics into parts ("A / B"). symbols: the code it is about (names or ids, resolved by the compiler), so the node is flagged when that code changes. reviewed: true after checking a stale node. remove: true deletes it with its parts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        node: { type: 'string', description: 'Path ("System / Part") or id. A new path creates the last part (its parent must exist).' },
+        title: { type: 'string', description: 'Rename.' },
+        summary: { type: 'string', description: 'One or two sentences: what it is and why. Required for a new node.' },
+        note: { type: 'string', description: 'Details (replaces the note).' },
+        append: { type: 'string', description: 'Add to the end of the note.' },
+        symbols: { type: 'array', items: { type: 'string' }, description: 'Replace the linked code (names or ids).' },
+        addSymbols: { type: 'array', items: { type: 'string' } },
+        removeSymbols: { type: 'array', items: { type: 'string' } },
+        links: { type: 'array', items: { type: 'string' }, description: 'Related nodes (paths or ids), replaces the list.' },
+        moveTo: { type: 'string', description: 'New parent path or id ("" = top).' },
+        reviewed: { type: 'boolean', description: 'The node was checked against the code: take the current code as the new baseline.' },
+        remove: { type: 'boolean' },
+        root: ROOT,
+      },
+      required: ['node'],
+    },
+  },
+  {
+    name: 'stale',
+    description: 'Code memory nodes whose linked code changed or disappeared since they were written (checks with the compiler; loads Code Intel if needed). Verify each, then write it with reviewed: true (or fix it).',
+    inputSchema: { type: 'object', properties: { node: { ...NODE, description: 'Only below this node.' }, root: ROOT } },
+  },
+].map((t) => ({ timeoutMs: 5 * 60_000, ...t }));
+
+function nodeOrThrow(store, ref) {
+  const n = store.find(ref);
+  if (n) return n;
+  const hits = store.search(String(ref).split('/').pop() || '', 5);
+  throw new Error(`No node "${ref}".${hits.total ? ` Did you mean:\n${hits.nodes.map((h) => `  ${store.pathOf(h)}`).join('\n')}` : ' Open the top (no node) to see what exists.'}`);
+}
+
+const tools = {
+  async open(args, meta) {
+    const root = await rootOf(args, meta);
+    const store = storeFor(root);
+    const node = args.node ? nodeOrThrow(store, args.node) : null;
+    const shown = [node, ...store.children(node ? node.id : null)].filter(Boolean);
+    const { map } = await freshnessMap(root, store, shown.concat(shown.flatMap((n) => store.descendants(n.id))).slice(0, 400));
+    const staleCount = (n) => [n, ...store.descendants(n.id)].filter((x) => map.has(x.id) && map.get(x.id).state === 'stale').length;
+    return view.open(store, node, {
+      budget: args.budget,
+      full: !!args.full,
+      rootName: path.basename(root),
+      freshOf: (n) => map.get(n.id) || freshness(n, null),
+      staleCount,
+    });
+  },
+  async find(args, meta) {
+    const root = await rootOf(args, meta);
+    const store = storeFor(root);
+    return view.found(store, store.search(args.query || '', Math.max(1, Math.min(50, args.limit || 15))), args.query);
+  },
+  async write(args, meta) {
+    const root = await rootOf(args, meta);
+    const store = storeFor(root);
+    const m = await withCwd(meta);
+    const by = m.agent || 'agent';
+    const ref = String(args.node || '').trim();
+    if (!ref) throw new Error('Give node: a path like "System / Part", or an id.');
+    let node = store.find(ref);
+    if (!node && /^[0-9a-f]{10}$/.test(ref)) throw new Error(`No node with id ${ref}.`);
+    if (args.remove) {
+      if (!node) throw new Error(`No node "${ref}".`);
+      const n = store.remove(node.id);
+      return `Removed "${store.pathOf(node) || node.title}"${n > 1 ? ` and its ${n - 1} parts` : ''}.`;
+    }
+    // resolve everything first: an error writes nothing
+    const patch = {};
+    for (const k of ['title', 'summary', 'note', 'append']) if (args[k] !== undefined) patch[k] = args[k];
+    if (args.symbols !== undefined) patch.symbols = await resolveSymbols(root, arr(args.symbols));
+    if (args.addSymbols !== undefined || args.removeSymbols !== undefined) {
+      const base = patch.symbols || (node ? node.symbols : []);
+      const add = await resolveSymbols(root, arr(args.addSymbols));
+      const drop = new Set(arr(args.removeSymbols));
+      const keep = base.filter((s) => !drop.has(s.id) && !drop.has(s.display) && !drop.has(s.display.split('(')[0]));
+      patch.symbols = [...keep, ...add.filter((a) => !keep.some((k) => k.id === a.id))];
+    }
+    if (args.links !== undefined) {
+      patch.links = arr(args.links).map((l) => {
+        const t = store.find(l);
+        if (!t) throw new Error(`Link target "${l}" does not exist.`);
+        return { to: t.id };
+      });
+    }
+    if (args.moveTo !== undefined) {
+      const p = String(args.moveTo).trim();
+      patch.parent = p ? nodeOrThrow(store, p).id : null;
+    }
+    if (args.reviewed) {
+      if (!node) throw new Error(`No node "${ref}" to mark reviewed.`);
+      const ids = (patch.symbols || node.symbols || []).map((s) => s.id);
+      const current = await currentHashes(root, ids, { start: true });
+      if (current === null) throw new Error('Cannot check the code now (Code Intel is not available).');
+      const gone = ids.filter((id) => !current[id]);
+      if (gone.length) throw new Error(`Linked code no longer exists: ${gone.join(', ')}. Replace it (symbols / removeSymbols), then mark reviewed.`);
+      patch.symbols = (patch.symbols || node.symbols).map((s) => ({ ...s, hash: current[s.id].hash, display: current[s.id].display, file: current[s.id].file }));
+      patch.reviewed = true;
+    }
+    if (!node) {
+      node = store.ensurePath(ref, { summary: patch.summary, note: patch.note || patch.append || '', symbols: patch.symbols || [], links: patch.links || [], by });
+      return `Created "${store.pathOf(node)}" (id ${node.id})${node.symbols.length ? `, linked to ${node.symbols.length} symbol${node.symbols.length === 1 ? '' : 's'}` : ''}.`;
+    }
+    store.update(node.id, patch, by);
+    return `Updated "${store.pathOf(node)}" (id ${node.id}).`;
+  },
+  async stale(args, meta) {
+    const root = await rootOf(args, meta);
+    const store = storeFor(root);
+    const top = args.node ? nodeOrThrow(store, args.node) : null;
+    const nodes = (top ? [top, ...store.descendants(top.id)] : [...store.nodes.values()]).filter((n) => n.symbols && n.symbols.length);
+    if (!nodes.length) return 'No node here is linked to code.';
+    const { map, checked } = await freshnessMap(root, store, nodes, { start: true });
+    if (!checked) return 'Cannot check: the Code Intel module is not installed or could not load this code base.';
+    const stale = nodes.filter((n) => map.get(n.id).state === 'stale');
+    if (!stale.length) return `All ${nodes.length} linked nodes match the code.`;
+    return `${stale.length} of ${nodes.length} linked nodes are stale:\n${stale.map((n) => `  ${store.pathOf(n)}: ${view.freshLabel(map.get(n.id)).replace(/; verify.*$/, '')}`).join('\n')}\nCheck each against the code, fix the text if needed, then write it with reviewed: true.`;
+  },
+};
+
+for (const t of TOOLS) {
+  vice.exports.handle(`tool:${t.name}`, async (_ctx, args = {}, meta = {}) => tools[t.name](args || {}, meta || {}));
+}
+
+async function registerTools() {
+  try {
+    if (!avail('agent-tools')) return;
+    await vice.modules.call('agent-tools', 'registerTools', [TOOLS]);
+  } catch (err) {
+    vice.log('agent-tools registration skipped:', err && (err.code || err.message));
+  }
+}
+if (typeof vice.on === 'function') {
+  vice.on('modules-change', () => {
+    registerTools();
+    send('features', features());
+  });
+}
+const features = () => ({ agentTools: avail('agent-tools'), codeIntel: avail('code-intel') });
+
+// ------------------------------------------------------------------ the tab
+
+const plain = (n, store) => ({ ...n, path: store.pathOf(n), childCount: store.children(n.id).length });
+
+const api = {
+  state: () => ({ roots: vice.storage.get('roots', []), features: features(), last: vice.storage.get('lastRoot', '') }),
+  addRoot(folder) {
+    const root = gitRoot(folder) || path.resolve(folder);
+    storeFor(root);
+    return root;
+  },
+  setLast: (root) => (vice.storage.set('lastRoot', root), true),
+  async pickFolder() {
+    const r = await dialog.showOpenDialog({ title: 'Open the memory of a code base (its folder)', properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths || !r.filePaths[0]) return null;
+    return api.addRoot(r.filePaths[0]);
+  },
+  children(root, id) {
+    const store = storeFor(root);
+    return store.children(id || null).map((n) => plain(n, store));
+  },
+  node(root, id) {
+    const store = storeFor(root);
+    const n = store.get(id);
+    return n ? { ...plain(n, store), links: (n.links || []).map((l) => ({ ...l, path: store.get(l.to) ? store.pathOf(store.get(l.to)) : '?' })) } : null;
+  },
+  async freshness(root, ids, start) {
+    const store = storeFor(root);
+    const nodes = ids.map((id) => store.get(id)).filter(Boolean);
+    const { map, checked } = await freshnessMap(root, store, nodes, { start: !!start });
+    return { checked, map: Object.fromEntries(map) };
+  },
+  search: (root, q) => {
+    const store = storeFor(root);
+    const r = store.search(q, 50);
+    return { total: r.total, nodes: r.nodes.map((n) => plain(n, store)) };
+  },
+  async save(root, id, patch) {
+    const store = storeFor(root);
+    const p = { ...patch };
+    if (p.symbolsText !== undefined) {
+      p.symbols = await resolveSymbols(root, arr(p.symbolsText));
+      delete p.symbolsText;
+    }
+    return plain(store.update(id, p, 'you'), store);
+  },
+  async create(root, parentId, title, summary) {
+    const store = storeFor(root);
+    return plain(store.create({ parent: parentId || null, title, summary, by: 'you' }), store);
+  },
+  remove: (root, id) => storeFor(root).remove(id),
+  async review(root, id) {
+    return tools.write({ root, node: id, reviewed: true }, { agent: 'you' });
+  },
+  async stale(root) {
+    return tools.stale({ root }, {});
+  },
+};
+
+ipcMain.handle('api', async (_event, method, ...args) => {
+  const fn = api[method];
+  if (typeof fn !== 'function') throw new Error(`Unknown method ${method}`);
+  return fn(...args);
+});
+
+registerTools();
+
+module.exports = { api, tools, TOOLS, storeFor }; // for tests
