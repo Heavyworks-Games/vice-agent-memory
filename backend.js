@@ -171,6 +171,10 @@ const arr = (v) => (Array.isArray(v) ? v : v === undefined || v === null || v ==
 const ROOT = { type: 'string', description: "The code base folder. Default: the session's project." };
 const NODE = { type: 'string', description: 'A node path ("Mesh Generation / Unity mesh") or id. Empty = the top.' };
 
+// One line every agent session gets (Agent Tools adds it to the session instructions).
+const HINT =
+  'Code base memory: before working on code, agent-memory_find what earlier sessions learned about it; when you learn something the code does not say (why it is so, pitfalls, decisions), save it with agent-memory_write.';
+
 const TOOLS = [
   {
     name: 'open',
@@ -319,7 +323,7 @@ for (const t of TOOLS) {
 async function registerTools() {
   try {
     if (!avail('agent-tools')) return;
-    await vice.modules.call('agent-tools', 'registerTools', [TOOLS]);
+    await vice.modules.call('agent-tools', 'registerTools', [TOOLS, { hint: HINT }]);
   } catch (err) {
     vice.log('agent-tools registration skipped:', err && (err.code || err.message));
   }
