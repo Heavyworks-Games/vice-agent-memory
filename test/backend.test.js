@@ -21,7 +21,7 @@ const code = {
 let intelState = 'ready';
 let intelStarted = 0;
 const intel = {
-  rootFor: (folder) => root,
+  rootFor: (folder) => folder,
   status: () => ({ state: intelState }),
   hashes: (_root, ids) => {
     intelStarted++;
@@ -150,4 +150,35 @@ test('find, move, rename, remove; saved to disk', async () => {
   store.flush();
   const data = JSON.parse(fs.readFileSync(store.file, 'utf8'));
   assert.deepEqual(data.nodes.map((n) => n.title).sort(), ['Planning', 'Roads']);
+});
+
+test('the memory is a file in the project, without machine paths', () => {
+  const store = storeFor(root);
+  assert.equal(store.file, path.join(root, 'vice-memory', 'memory.json'));
+  const data = JSON.parse(fs.readFileSync(store.file, 'utf8'));
+  assert.equal(data.root, undefined);
+  assert.doesNotMatch(fs.readFileSync(store.file, 'utf8'), /vice-code-memory-test-/);
+});
+
+test('a memory from the module data (before 0.1.2) moves into the project once', async () => {
+  const other = path.join(tmp, 'other');
+  fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+  const crypto = require('crypto');
+  const old = path.join(vice.dataDir, 'memory', `${crypto.createHash('sha1').update(path.resolve(other).toLowerCase()).digest('hex').slice(0, 16)}.json`);
+  fs.mkdirSync(path.dirname(old), { recursive: true });
+  fs.writeFileSync(old, JSON.stringify({ version: 1, root: other, nodes: [{ id: 'aaaaaaaaaa', parent: null, title: 'Old system', summary: 'Written before the move.', note: '', symbols: [], links: [], createdAt: 1, updatedAt: 1 }] }));
+  assert.match(await tools.open({ root: other }, meta), /Old system — Written before the move\./);
+  assert.ok(fs.existsSync(path.join(other, 'vice-memory', 'memory.json')));
+  assert.ok(!fs.existsSync(old) && fs.existsSync(`${old}.moved`));
+});
+
+test('changes to the file from outside (git pull) are read again', async () => {
+  const store = storeFor(root);
+  store.flush();
+  const data = JSON.parse(fs.readFileSync(store.file, 'utf8'));
+  data.nodes.push({ id: 'bbbbbbbbbb', parent: null, title: 'Pulled', summary: 'Came with a git pull.', note: '', symbols: [], links: [], createdAt: 1, updatedAt: 1 });
+  fs.writeFileSync(store.file, JSON.stringify(data));
+  const t = new Date(Date.now() + 5000);
+  fs.utimesSync(store.file, t, t);
+  assert.match(await tools.open({}, meta), /Pulled — Came with a git pull\./);
 });

@@ -37,8 +37,13 @@ and notes about the same code; stale nodes get a red ring. Hover or click a node
 neighbors; drag, zoom, search. **Tree:** the same nodes as an outline with part counts.
 
 Click a node to read it: note, linked code, parts, links both ways and other notes about the same
-code. Edit, add parts, mark reviewed. Each code base has its own memory, one JSON file in the
-module's data (its path is shown under the graph).
+code. Edit, add parts, mark reviewed.
+
+## Where it is stored
+
+In the project, next to the code it describes: `vice-memory/memory.json` (sorted, no machine paths).
+Commit it and your team and their agents share the memory; a `git pull` that changes it is picked up
+on the next read. Memories from 0.1.1 and older (kept in the module data) move there on first use.
 
 ## Requirements
 

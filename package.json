@@ -1,6 +1,6 @@
 {
   "name": "vice-code-memory",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "license": "UNLICENSED",
   "description": "Code Memory module for Vice: a code-anchored, stale-aware memory tree for AI agents.",

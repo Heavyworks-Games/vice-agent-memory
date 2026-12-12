@@ -51,7 +51,9 @@ const ui = { root: '', selected: null, open: new Set(), fresh: {}, view: localSt
 async function loadState() {
   const st = await api('state');
   const roots = st.roots;
+  if (!roots.includes(ui.root)) ui.root = '';
   ui.root = ui.root || st.last || roots[0] || '';
+  if (ui.root && ui.root !== st.last) api('setLast', ui.root);
   $('root').replaceChildren(...(roots.length ? roots.map((r) => h('option', { value: r, selected: r === ui.root }, r)) : [h('option', { value: '' }, 'No code base yet: Open folder…')]));
   $('featureNote').textContent = st.features.codeIntel
     ? 'Linked code is checked through Code Intel (only while it has the code base loaded; "Check stale" loads it).'
@@ -383,7 +385,10 @@ for (const b of document.querySelectorAll('[data-view-btn]')) b.classList.toggle
 
 if (inVice) {
   let changeTimer = null;
+  // an agent wrote to a code base this tab did not list yet: list it (and show it if nothing was shown)
+  window.vice.on('roots', () => loadState().catch(() => {}));
   window.vice.on('changed', (e) => {
+    if (e && !ui.root && e.root) return loadState().catch(() => {});
     if (!e || (e.root || '').toLowerCase() !== ui.root.toLowerCase()) return;
     clearTimeout(changeTimer);
     changeTimer = setTimeout(() => {

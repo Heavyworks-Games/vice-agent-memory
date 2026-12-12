@@ -31,16 +31,38 @@ const avail = (id) => {
 const stores = new Map();
 const keyOf = (root) => path.resolve(root).toLowerCase();
 
+/** The memory of a code base is a file in it, next to the code it describes: <root>/vice-memory/memory.json. */
+const fileOf = (root) => path.join(root, 'vice-memory', 'memory.json');
+
+/** Before 0.1.2 the memory lived in the module data: move it into the project once. */
+function migrate(root, file) {
+  const old = path.join(vice.dataDir, 'memory', `${crypto.createHash('sha1').update(keyOf(root)).digest('hex').slice(0, 16)}.json`);
+  try {
+    if (fs.existsSync(file) || !fs.existsSync(old)) return;
+    const data = JSON.parse(fs.readFileSync(old, 'utf8'));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify({ version: 1, nodes: data.nodes || [] }, null, 1)}\n`);
+    fs.renameSync(old, `${old}.moved`);
+    vice.log(`moved the memory of ${root} into ${file}`);
+  } catch (err) {
+    vice.log('moving the memory into the project failed:', err.message);
+  }
+}
+
 function storeFor(root) {
   const k = keyOf(root);
   let s = stores.get(k);
-  if (!s) {
-    const file = path.join(vice.dataDir, 'memory', `${crypto.createHash('sha1').update(k).digest('hex').slice(0, 16)}.json`);
+  if (s) {
+    if (s.reloadIfChanged()) send('changed', { root, why: 'file' });
+  } else {
+    const file = fileOf(root);
+    migrate(root, file);
     s = new MemoryStore({ file, root, onChange: (node, why) => send('changed', { root, id: node && node.id, why }) });
     stores.set(k, s);
     const roots = vice.storage.get('roots', []).filter((r) => keyOf(r) !== k);
     roots.unshift(root);
     vice.storage.set('roots', roots.slice(0, 20));
+    send('roots', { root });
   }
   return s;
 }
@@ -300,12 +322,33 @@ if (typeof vice.on === 'function') {
 }
 const features = () => ({ agentTools: avail('agent-tools'), codeIntel: avail('code-intel') });
 
+async function knownRoots() {
+  const out = [];
+  if (avail('code-intel')) {
+    try {
+      out.push(...((await vice.modules.call('code-intel', 'recentRoots', [], { timeoutMs: 5_000 })) || []));
+    } catch {
+      /* older Code Intel */
+    }
+  }
+  return out.filter((r) => typeof r === 'string' && fs.existsSync(r));
+}
+
 // ------------------------------------------------------------------ the tab
 
 const plain = (n, store) => ({ ...n, path: store.pathOf(n), childCount: store.children(n.id).length });
 
 const api = {
-  state: () => ({ roots: vice.storage.get('roots', []), features: features(), last: vice.storage.get('lastRoot', '') }),
+  async state() {
+    let roots = vice.storage.get('roots', []);
+    if (!roots.length) {
+      // first open: offer the code bases Code Intel knows, and the old module-data memories
+      for (const r of await knownRoots()) if (!roots.some((x) => keyOf(x) === keyOf(r))) roots.push(r);
+      if (roots.length) vice.storage.set('roots', roots.slice(0, 20));
+    }
+    roots = roots.filter((r) => fs.existsSync(r));
+    return { roots, features: features(), last: vice.storage.get('lastRoot', '') || roots[0] || '' };
+  },
   addRoot(folder) {
     const root = gitRoot(folder) || path.resolve(folder);
     storeFor(root);
