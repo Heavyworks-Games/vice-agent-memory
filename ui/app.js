@@ -6,7 +6,7 @@ for (const name of ['replaceChildren', 'append']) {
     return orig.apply(this, kids.filter((k) => k !== null && k !== undefined && k !== false));
   };
 }
-// Code Memory tab: browse the tree (loaded a level at a time), read and edit nodes, see what is stale.
+// Memory Graph tab: browse the tree (loaded a level at a time), read and edit nodes, see what is stale.
 
 const $ = (id) => document.getElementById(id);
 const inVice = !!window.vice;
@@ -55,9 +55,9 @@ async function loadState() {
   ui.root = ui.root || st.last || roots[0] || '';
   if (ui.root && ui.root !== st.last) api('setLast', ui.root);
   $('root').replaceChildren(...(roots.length ? roots.map((r) => h('option', { value: r, selected: r === ui.root }, r)) : [h('option', { value: '' }, 'No code base yet: Open folder…')]));
-  $('featureNote').textContent = st.features.codeIntel
-    ? 'Linked code is checked through Code Intel (only while it has the code base loaded; "Check stale" loads it).'
-    : 'Install Code Intel to link nodes to code and get stale marks.';
+  $('featureNote').textContent = st.features.roslyn
+    ? 'Linked code is checked through Roslyn C# (only while it has the code base loaded; "Check stale" loads it).'
+    : 'Install Roslyn C# to link nodes to code and get stale marks.';
   await renderTree();
 }
 
@@ -154,7 +154,7 @@ async function renderGraph() {
 
 function facts(count, checked) {
   const stale = Object.values(ui.fresh).filter((f) => f && f.state === 'stale').length;
-  $('facts').textContent = `${count} node${count === 1 ? '' : 's'}${checked === false ? ' · stale marks need Code Intel loaded' : stale ? ` · ${stale} stale` : checked ? ' · all match the code' : ''}`;
+  $('facts').textContent = `${count} node${count === 1 ? '' : 's'}${checked === false ? ' · stale marks need Roslyn C# loaded' : stale ? ` · ${stale} stale` : checked ? ' · all match the code' : ''}`;
 }
 
 function setView(v) {

@@ -1,7 +1,7 @@
 'use strict';
-// Code Memory for Vice: what the code base means, kept as a tree of small nodes tied to the code.
+// Agent Memory Graph for Vice: what the code base means, kept as a tree of small nodes tied to the code.
 // Agents walk it top-down (one node per answer, within a budget); a node whose code changed since it
-// was written is marked stale. The structure of the code itself comes from Code Intel, not from here.
+// was written is marked stale. The structure of the code itself comes from Roslyn C#, not from here.
 
 const vice = require('vice');
 const { app, ipcMain, dialog } = require('electron');
@@ -34,10 +34,20 @@ const keyOf = (root) => path.resolve(root).toLowerCase();
 /** The memory of a code base is a file in it, next to the code it describes: <root>/vice-memory/memory.json. */
 const fileOf = (root) => path.join(root, 'vice-memory', 'memory.json');
 
-/** Before 0.1.2 the memory lived in the module data: move it into the project once. */
+/**
+ * This module was called "Code Memory" (id code-memory) and kept the memory in its module data. A memory found
+ * there (or in this module's data) moves into the project once.
+ */
+const OLD_DIRS = () => [path.join(path.dirname(vice.dataDir), 'code-memory', 'memory'), path.join(vice.dataDir, 'memory')];
+const oldFileOf = (root) => {
+  const name = `${crypto.createHash('sha1').update(keyOf(root)).digest('hex').slice(0, 16)}.json`;
+  return OLD_DIRS().map((d) => path.join(d, name)).find((p) => fs.existsSync(p)) || '';
+};
+
 function migrate(root, file) {
-  const old = path.join(vice.dataDir, 'memory', `${crypto.createHash('sha1').update(keyOf(root)).digest('hex').slice(0, 16)}.json`);
+  const old = oldFileOf(root);
   try {
+    if (!old) return;
     if (fs.existsSync(file) || !fs.existsSync(old)) return;
     const data = JSON.parse(fs.readFileSync(old, 'utf8'));
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -101,9 +111,9 @@ async function withCwd(meta = {}) {
 async function rootOf(args, meta) {
   const start = args.root || (await withCwd(meta)).cwd;
   if (!start) throw new Error('The project folder of this session is not known: pass root.');
-  if (avail('code-intel')) {
+  if (avail('roslyn')) {
     try {
-      const r = await vice.modules.call('code-intel', 'rootFor', [start], { timeoutMs: 10_000 });
+      const r = await vice.modules.call('roslyn', 'rootFor', [start], { timeoutMs: 10_000 });
       if (r) return r;
     } catch {
       /* fall back */
@@ -112,18 +122,18 @@ async function rootOf(args, meta) {
   return gitRoot(start) || path.resolve(start);
 }
 
-// ------------------------------------------------------------------ the code (through Code Intel, optional)
+// ------------------------------------------------------------------ the code (through Roslyn C#, optional)
 
-/** Current hashes of these symbol ids, or null when they cannot be checked (no Code Intel, or not loaded and start=false). */
+/** Current hashes of these symbol ids, or null when they cannot be checked (no Roslyn C#, or not loaded and start=false). */
 async function currentHashes(root, ids, { start = false } = {}) {
   if (!ids.length) return {};
-  if (!avail('code-intel')) return null;
+  if (!avail('roslyn')) return null;
   try {
     if (!start) {
-      const st = await vice.modules.call('code-intel', 'status', [root], { timeoutMs: 5_000 });
+      const st = await vice.modules.call('roslyn', 'status', [root], { timeoutMs: 5_000 });
       if (!st || st.state !== 'ready') return null;
     }
-    return await vice.modules.call('code-intel', 'hashes', [root, ids], { timeoutMs: 5 * 60_000 });
+    return await vice.modules.call('roslyn', 'hashes', [root, ids], { timeoutMs: 5 * 60_000 });
   } catch (err) {
     vice.log('hash check skipped:', err.message);
     return null;
@@ -133,8 +143,8 @@ async function currentHashes(root, ids, { start = false } = {}) {
 /** Names / ids to anchored symbols { id, display, kind, file, hash }. Ambiguous or unknown names are errors. */
 async function resolveSymbols(root, refs) {
   if (!refs.length) return [];
-  if (!avail('code-intel')) throw new Error('Linking code needs the Code Intel module (install it, or leave symbols out).');
-  const list = await vice.modules.call('code-intel', 'resolve', [root, refs], { timeoutMs: 5 * 60_000 });
+  if (!avail('roslyn')) throw new Error('Linking code needs the Roslyn C# module (install it, or leave symbols out).');
+  const list = await vice.modules.call('roslyn', 'resolve', [root, refs], { timeoutMs: 5 * 60_000 });
   const bad = list.filter((r) => r.error);
   if (bad.length) {
     throw new Error(
@@ -173,13 +183,13 @@ const TOOLS = [
   },
   {
     name: 'find',
-    description: 'Search the code memory (titles, summaries, notes, linked symbol names). Returns node paths to open.',
+    description: 'Search the memory (titles, summaries, notes, linked symbol names). Returns node paths to open.',
     inputSchema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' }, root: ROOT }, required: ['query'] },
   },
   {
     name: 'write',
     description:
-      'Add or change a node of the code memory: what a system / part is for, why it is built so, pitfalls. Keep nodes small (summary ≤ 280 chars, note ≤ 4000): split big topics into parts ("A / B"). symbols: the code it is about (names or ids, resolved by the compiler), so the node is flagged when that code changes. reviewed: true after checking a stale node. remove: true deletes it with its parts.',
+      'Add or change a node of the memory: what a system / part is for, why it is built so, pitfalls. Keep nodes small (summary ≤ 280 chars, note ≤ 4000): split big topics into parts ("A / B"). symbols: the code it is about (names or ids, resolved by the compiler), so the node is flagged when that code changes. reviewed: true after checking a stale node. remove: true deletes it with its parts.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -202,7 +212,7 @@ const TOOLS = [
   },
   {
     name: 'stale',
-    description: 'Code memory nodes whose linked code changed or disappeared since they were written (checks with the compiler; loads Code Intel if needed). Verify each, then write it with reviewed: true (or fix it).',
+    description: 'Memory nodes whose linked code changed or disappeared since they were written (checks with the compiler; loads Roslyn C# if needed). Verify each, then write it with reviewed: true (or fix it).',
     inputSchema: { type: 'object', properties: { node: { ...NODE, description: 'Only below this node.' }, root: ROOT } },
   },
 ].map((t) => ({ timeoutMs: 5 * 60_000, ...t }));
@@ -275,7 +285,7 @@ const tools = {
       if (!node) throw new Error(`No node "${ref}" to mark reviewed.`);
       const ids = (patch.symbols || node.symbols || []).map((s) => s.id);
       const current = await currentHashes(root, ids, { start: true });
-      if (current === null) throw new Error('Cannot check the code now (Code Intel is not available).');
+      if (current === null) throw new Error('Cannot check the code now (Roslyn C# is not available).');
       const gone = ids.filter((id) => !current[id]);
       if (gone.length) throw new Error(`Linked code no longer exists: ${gone.join(', ')}. Replace it (symbols / removeSymbols), then mark reviewed.`);
       patch.symbols = (patch.symbols || node.symbols).map((s) => ({ ...s, hash: current[s.id].hash, display: current[s.id].display, file: current[s.id].file }));
@@ -295,7 +305,7 @@ const tools = {
     const nodes = (top ? [top, ...store.descendants(top.id)] : [...store.nodes.values()]).filter((n) => n.symbols && n.symbols.length);
     if (!nodes.length) return 'No node here is linked to code.';
     const { map, checked } = await freshnessMap(root, store, nodes, { start: true });
-    if (!checked) return 'Cannot check: the Code Intel module is not installed or could not load this code base.';
+    if (!checked) return 'Cannot check: the Roslyn C# module is not installed or could not load this code base.';
     const stale = nodes.filter((n) => map.get(n.id).state === 'stale');
     if (!stale.length) return `All ${nodes.length} linked nodes match the code.`;
     return `${stale.length} of ${nodes.length} linked nodes are stale:\n${stale.map((n) => `  ${store.pathOf(n)}: ${view.freshLabel(map.get(n.id)).replace(/; verify.*$/, '')}`).join('\n')}\nCheck each against the code, fix the text if needed, then write it with reviewed: true.`;
@@ -320,18 +330,35 @@ if (typeof vice.on === 'function') {
     send('features', features());
   });
 }
-const features = () => ({ agentTools: avail('agent-tools'), codeIntel: avail('code-intel') });
+const features = () => ({ agentTools: avail('agent-tools'), roslyn: avail('roslyn') });
 
 async function knownRoots() {
   const out = [];
-  if (avail('code-intel')) {
+  if (avail('roslyn')) {
     try {
-      out.push(...((await vice.modules.call('code-intel', 'recentRoots', [], { timeoutMs: 5_000 })) || []));
+      out.push(...((await vice.modules.call('roslyn', 'recentRoots', [], { timeoutMs: 5_000 })) || []));
     } catch {
-      /* older Code Intel */
+      /* older Roslyn C# */
     }
   }
-  return out.filter((r) => typeof r === 'string' && fs.existsSync(r));
+  // memories not moved into their project yet know their code base
+  for (const dir of OLD_DIRS()) {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith('.json'));
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      try {
+        const r = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')).root;
+        if (r) out.push(r);
+      } catch {
+        /* unreadable: skip */
+      }
+    }
+  }
+  return [...new Map(out.filter((r) => typeof r === 'string' && fs.existsSync(r)).map((r) => [keyOf(r), r])).values()];
 }
 
 // ------------------------------------------------------------------ the tab
@@ -342,7 +369,7 @@ const api = {
   async state() {
     let roots = vice.storage.get('roots', []);
     if (!roots.length) {
-      // first open: offer the code bases Code Intel knows, and the old module-data memories
+      // first open: offer the code bases Roslyn C# knows, and the old module-data memories
       for (const r of await knownRoots()) if (!roots.some((x) => keyOf(x) === keyOf(r))) roots.push(r);
       if (roots.length) vice.storage.set('roots', roots.slice(0, 20));
     }

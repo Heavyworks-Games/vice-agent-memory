@@ -1,9 +1,9 @@
 {
-  "name": "vice-code-memory",
-  "version": "0.1.2",
+  "name": "vice-agent-memory",
+  "version": "0.2.0",
   "private": true,
   "license": "UNLICENSED",
-  "description": "Code Memory module for Vice: a code-anchored, stale-aware memory tree for AI agents.",
+  "description": "Agent Memory Graph module for Vice: long-term memory of a code base for AI agents, tied to the code and stale-aware.",
   "author": "HeavyWorks Games",
   "main": "backend.js",
   "scripts": {

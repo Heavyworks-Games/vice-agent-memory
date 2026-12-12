@@ -1,5 +1,5 @@
 'use strict';
-// backend.js with mocked `vice` / `electron` and a fake Code Intel: the tree, budgets, stale marks.
+// backend.js with mocked `vice` / `electron` and a fake Roslyn C#: the tree, budgets, stale marks.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -7,12 +7,12 @@ const os = require('os');
 const path = require('path');
 const Module = require('module');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vice-code-memory-test-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vice-agent-memory-test-'));
 const root = path.join(tmp, 'game');
 fs.mkdirSync(path.join(root, '.git'), { recursive: true });
 const storage = {};
 
-// fake Code Intel: symbols with hashes we can change
+// fake Roslyn C#: symbols with hashes we can change
 const code = {
   'T:Game.RoadMeshBuilder': { display: 'RoadMeshBuilder', kind: 'class', file: 'unity/RoadMeshBuilder.cs', line: 10, hash: 'h1' },
   'M:Game.RoadMeshBuilder.Build': { display: 'RoadMeshBuilder.Build()', kind: 'method', file: 'unity/RoadMeshBuilder.cs', line: 40, hash: 'h2' },
@@ -35,13 +35,13 @@ const intel = {
     }),
 };
 const vice = {
-  moduleId: 'code-memory',
+  moduleId: 'agent-memory',
   dataDir: path.join(tmp, 'data'),
   ui: { send: () => {} },
   storage: { get: (k, f) => (k in storage ? JSON.parse(JSON.stringify(storage[k])) : f), set: (k, v) => (storage[k] = JSON.parse(JSON.stringify(v))) },
   log: () => {},
   exports: { handle: () => {} },
-  modules: { isAvailable: (id) => id === 'code-intel', call: async (id, name, args) => intel[name](...args) },
+  modules: { isAvailable: (id) => id === 'roslyn', call: async (id, name, args) => intel[name](...args) },
   sessions: { get: async () => ({ cwd: root }) },
   on: () => {},
 };
@@ -58,7 +58,7 @@ const meta = { sessionId: 's1', agent: 'claude' };
 test('tool specs are few, valid and cheap', () => {
   let tok = 0;
   for (const t of TOOLS) {
-    assert.match(`code-memory_${t.name}`, /^[a-zA-Z0-9_-]{1,64}$/);
+    assert.match(`agent-memory_${t.name}`, /^[a-zA-Z0-9_-]{1,64}$/);
     assert.equal(t.inputSchema.type, 'object');
     tok += Math.ceil(JSON.stringify({ name: t.name, description: t.description, inputSchema: t.inputSchema }).length / 4) + 8;
   }
@@ -131,7 +131,7 @@ test('deleted code: stale, and reviewed refuses until the link is fixed', async 
   assert.match(await tools.open({ node: 'Roads / Planning' }, meta), /^(?![\s\S]*STALE)/);
 });
 
-test('when Code Intel is not loaded, open does not start it', async () => {
+test('when Roslyn C# is not loaded, open does not start it', async () => {
   intelState = 'stopped';
   const before = intelStarted;
   const mesh = await tools.open({ node: 'Roads / Mesh' }, meta);
@@ -157,14 +157,14 @@ test('the memory is a file in the project, without machine paths', () => {
   assert.equal(store.file, path.join(root, 'vice-memory', 'memory.json'));
   const data = JSON.parse(fs.readFileSync(store.file, 'utf8'));
   assert.equal(data.root, undefined);
-  assert.doesNotMatch(fs.readFileSync(store.file, 'utf8'), /vice-code-memory-test-/);
+  assert.doesNotMatch(fs.readFileSync(store.file, 'utf8'), /vice-agent-memory-test-/);
 });
 
-test('a memory from the module data (before 0.1.2) moves into the project once', async () => {
+test('a memory of the old Code Memory module moves into the project once', async () => {
   const other = path.join(tmp, 'other');
   fs.mkdirSync(path.join(other, '.git'), { recursive: true });
   const crypto = require('crypto');
-  const old = path.join(vice.dataDir, 'memory', `${crypto.createHash('sha1').update(path.resolve(other).toLowerCase()).digest('hex').slice(0, 16)}.json`);
+  const old = path.join(path.dirname(vice.dataDir), 'code-memory', 'memory', `${crypto.createHash('sha1').update(path.resolve(other).toLowerCase()).digest('hex').slice(0, 16)}.json`);
   fs.mkdirSync(path.dirname(old), { recursive: true });
   fs.writeFileSync(old, JSON.stringify({ version: 1, root: other, nodes: [{ id: 'aaaaaaaaaa', parent: null, title: 'Old system', summary: 'Written before the move.', note: '', symbols: [], links: [], createdAt: 1, updatedAt: 1 }] }));
   assert.match(await tools.open({ root: other }, meta), /Old system — Written before the move\./);
