@@ -27,6 +27,13 @@ const intel = {
     intelStarted++;
     return Object.fromEntries(ids.map((id) => [id, code[id] ? { hash: code[id].hash, display: code[id].display, file: code[id].file } : null]));
   },
+  mentions: (_root, names) =>
+    names.map((n) => {
+      const ids = Object.entries(code).filter(([, s]) => s.display.split('(')[0] === n || s.display.split('(')[0].endsWith(`.${n}`)).map(([id]) => id);
+      const dot = n.lastIndexOf('.');
+      const typeExists = !ids.length && dot > 0 && Object.values(code).some((s) => s.kind === 'class' && s.display === n.slice(0, dot));
+      return { name: n, ids, display: ids.length ? code[ids[0]].display : null, typeExists };
+    }),
   resolve: (_root, refs) =>
     refs.map((r) => {
       const hits = Object.entries(code).filter(([id, s]) => id === r || s.display.split('(')[0] === r || s.display.split('(')[0].endsWith(`.${r}`) || s.display === r);
@@ -181,4 +188,17 @@ test('changes to the file from outside (git pull) are read again', async () => {
   const t = new Date(Date.now() + 5000);
   fs.utimesSync(store.file, t, t);
   assert.match(await tools.open({}, meta), /Pulled — Came with a git pull\./);
+});
+
+test('code named in a note is tracked: gone code makes it stale, a wrong member is reported', async () => {
+  code['T:Game.Grower'] = { display: 'Grower', kind: 'class', file: 'src/Grower.cs', line: 1, hash: 'g1' };
+  code['M:Game.Grower.Tick'] = { display: 'Grower.Tick()', kind: 'method', file: 'src/Grower.cs', line: 5, hash: 'g2' };
+  const out = await tools.write({ node: 'Growth', summary: 'Zones grow every tick.', note: 'Driven by `Grower.Tick`; Grower.Grow was the old name.' }, meta);
+  assert.match(out, /names 1 piece of code it does not link .*: Grower\.Tick/);
+  assert.match(out, /Not in the code .*: Grower\.Grow/);
+  assert.match(await tools.open({ node: 'Growth' }, meta), /^(?![\s\S]*STALE)/);
+  delete code['M:Game.Grower.Tick'];
+  assert.match(await tools.open({ node: 'Growth' }, meta), /STALE \(the note names code that is gone: Grower\.Tick\)/);
+  const stale = await tools.stale({}, meta);
+  assert.match(stale, /Growth: STALE .*gone: Grower\.Tick.*names Grower\.Grow, not in the code/);
 });

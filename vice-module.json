@@ -1,7 +1,7 @@
 {
   "id": "agent-memory",
   "name": "Agent Memory Graph",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Long-term memory of a code base for AI agents: a tree of small notes (what each system does and why) tied to the code. Agents walk it one node at a time; a note whose code changed is flagged stale instead of silently going out of date.",
   "author": "HeavyWorks Games",
   "icon": "icon.svg",

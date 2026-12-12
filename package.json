@@ -1,6 +1,6 @@
 {
   "name": "vice-agent-memory",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "license": "UNLICENSED",
   "description": "Agent Memory Graph module for Vice: long-term memory of a code base for AI agents, tied to the code and stale-aware.",

@@ -8,7 +8,7 @@ const { app, ipcMain, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { MemoryStore, freshness } = require('./lib/store');
+const { MemoryStore, freshness, extractMentions } = require('./lib/store');
 const view = require('./lib/view');
 
 const send = (ch, payload) => {
@@ -158,6 +158,30 @@ async function resolveSymbols(root, refs) {
   return out;
 }
 
+/**
+ * Which names in a text are code. Only when Roslyn C# is loaded (start: false) or may be started. null = not checked.
+ * found: [{ name, ids, display }]; broken: ["Type.Member" whose type exists but member does not].
+ */
+async function mentionsIn(root, text, { start = false } = {}) {
+  const names = extractMentions(text);
+  if (!names.length) return { found: [], broken: [] };
+  if (!avail('roslyn')) return null;
+  try {
+    if (!start) {
+      const st = await vice.modules.call('roslyn', 'status', [root], { timeoutMs: 5_000 });
+      if (!st || st.state !== 'ready') return null;
+    }
+    const list = await vice.modules.call('roslyn', 'mentions', [root, names], { timeoutMs: 5 * 60_000 });
+    return {
+      found: list.filter((m) => m.ids && m.ids.length).map((m) => ({ name: m.name, ids: m.ids, display: m.display })),
+      broken: list.filter((m) => !(m.ids && m.ids.length) && m.typeExists).map((m) => m.name),
+    };
+  } catch (err) {
+    vice.log('mention check skipped:', err.message);
+    return null;
+  }
+}
+
 async function freshnessMap(root, store, nodes, opts) {
   const ids = store.allSymbolIds(nodes);
   const current = await currentHashes(root, ids, opts);
@@ -216,7 +240,7 @@ const TOOLS = [
   },
   {
     name: 'stale',
-    description: 'Memory nodes whose linked code changed or disappeared since they were written (checks with the compiler; loads Roslyn C# if needed). Verify each, then write it with reviewed: true (or fix it).',
+    description: 'Memory nodes whose linked code changed or disappeared since they were written, or whose text names code that is gone (checks with the compiler; loads Roslyn C# if needed). Verify each, then write it with reviewed: true (or fix it).',
     inputSchema: { type: 'object', properties: { node: { ...NODE, description: 'Only below this node.' }, root: ROOT } },
   },
 ].map((t) => ({ timeoutMs: 5 * 60_000, ...t }));
@@ -285,6 +309,24 @@ const tools = {
       const p = String(args.moveTo).trim();
       patch.parent = p ? nodeOrThrow(store, p).id : null;
     }
+    // code the summary / note names without linking it: tracked, so the node goes stale when that code disappears
+    let mentionNote = '';
+    const textChanged = patch.summary !== undefined || patch.note !== undefined || patch.append !== undefined;
+    if (textChanged || patch.symbols !== undefined || args.reviewed) {
+      const note = patch.note !== undefined ? String(patch.note || '') : (node && node.note) || '';
+      const text = `${patch.summary ?? (node ? node.summary : '')}\n${note}\n${patch.append || ''}`;
+      const m = await mentionsIn(root, text, { start: patch.symbols !== undefined || !!args.reviewed });
+      if (m) {
+        const linked = new Set((patch.symbols || (node ? node.symbols : []) || []).map((s) => s.id));
+        const unlinked = m.found.filter((x) => !x.ids.some((id) => linked.has(id)));
+        patch.mentions = unlinked.map((x) => ({ name: x.name, ids: x.ids }));
+        if (unlinked.length) mentionNote += `\nThe text names ${unlinked.length} piece${unlinked.length === 1 ? '' : 's'} of code it does not link (tracked now: the node goes stale if they disappear; link with addSymbols to also see changes): ${unlinked.slice(0, 12).map((x) => x.name).join(', ')}${unlinked.length > 12 ? ', …' : ''}`;
+        if (m.broken.length) mentionNote += `\nNot in the code (the type exists, the member does not: renamed, removed or a typo?): ${m.broken.join(', ')}`;
+      } else if (node && node.mentions && textChanged) {
+        // cannot check now: keep only the tracked names the new text still contains
+        patch.mentions = node.mentions.filter((x) => text.includes(x.name));
+      }
+    }
     if (args.reviewed) {
       if (!node) throw new Error(`No node "${ref}" to mark reviewed.`);
       const ids = (patch.symbols || node.symbols || []).map((s) => s.id);
@@ -297,28 +339,56 @@ const tools = {
     }
     if (!node) {
       node = store.ensurePath(ref, { summary: patch.summary, note: patch.note || patch.append || '', symbols: patch.symbols || [], links: patch.links || [], by });
-      return `Created "${store.pathOf(node)}" (id ${node.id})${node.symbols.length ? `, linked to ${node.symbols.length} symbol${node.symbols.length === 1 ? '' : 's'}` : ''}.`;
+      if (patch.mentions) store.update(node.id, { mentions: patch.mentions }, by);
+      return `Created "${store.pathOf(node)}" (id ${node.id})${node.symbols.length ? `, linked to ${node.symbols.length} symbol${node.symbols.length === 1 ? '' : 's'}` : ''}.${mentionNote}`;
     }
     store.update(node.id, patch, by);
-    return `Updated "${store.pathOf(node)}" (id ${node.id}).`;
+    return `Updated "${store.pathOf(node)}" (id ${node.id}).${mentionNote}`;
   },
   async stale(args, meta) {
     const root = await rootOf(args, meta);
     const store = storeFor(root);
     const top = args.node ? nodeOrThrow(store, args.node) : null;
-    const nodes = (top ? [top, ...store.descendants(top.id)] : [...store.nodes.values()]).filter((n) => n.symbols && n.symbols.length);
-    if (!nodes.length) return 'No node here is linked to code.';
+    const all = top ? [top, ...store.descendants(top.id)] : [...store.nodes.values()];
+    const nodes = all.filter((n) => (n.symbols && n.symbols.length) || (n.mentions && n.mentions.length));
+    // names in the text, checked now: also for nodes written before names were tracked
+    const named = await mentionsIn(root, all.map((n) => `${n.summary}\n${n.note || ''}`).join('\n'), { start: true });
+    const broken = new Map();
+    if (named) {
+      for (const n of all) {
+        const mine = new Set(extractMentions(`${n.summary}\n${n.note || ''}`));
+        const b = named.broken.filter((x) => mine.has(x));
+        if (b.length) broken.set(n.id, b);
+      }
+    }
+    if (!nodes.length && !broken.size) return 'No node here is linked to code or names code.';
     const { map, checked } = await freshnessMap(root, store, nodes, { start: true });
     if (!checked) return 'Cannot check: the Roslyn C# module is not installed or could not load this code base.';
     const stale = nodes.filter((n) => map.get(n.id).state === 'stale');
-    if (!stale.length) return `All ${nodes.length} linked nodes match the code.`;
-    return `${stale.length} of ${nodes.length} linked nodes are stale:\n${stale.map((n) => `  ${store.pathOf(n)}: ${view.freshLabel(map.get(n.id)).replace(/; verify.*$/, '')}`).join('\n')}\nCheck each against the code, fix the text if needed, then write it with reviewed: true.`;
+    const lines = stale.map((n) => {
+      const f = map.get(n.id);
+      const b = (broken.get(n.id) || []).filter((x) => !(f.gone || []).includes(x));
+      return `  ${store.pathOf(n)}: ${view.freshLabel(f).replace(/; verify.*$/, '')}${b.length ? `; names ${b.join(', ')}, not in the code` : ''}`;
+    });
+    for (const [id, b] of broken) if (!stale.some((n) => n.id === id)) lines.push(`  ${store.pathOf(store.get(id))}: names ${b.join(', ')}, not in the code (renamed, removed or a typo?)`);
+    if (!lines.length) return `All ${nodes.length} linked nodes match the code.`;
+    return `${lines.length} of ${Math.max(nodes.length, lines.length)} linked nodes are stale:\n${lines.join('\n')}\nCheck each against the code, fix the text if needed, then write it with reviewed: true.`;
   },
 };
 
 for (const t of TOOLS) {
   vice.exports.handle(`tool:${t.name}`, async (_ctx, args = {}, meta = {}) => tools[t.name](args || {}, meta || {}));
 }
+
+// For Roslyn C# (fence from a node): the code a node and its parts are linked to.
+vice.exports.handle('nodeSymbols', (_ctx, root, ref) => {
+  const store = storeFor(String(root));
+  const n = store.find(String(ref || ''));
+  if (!n) return null;
+  const ids = new Set();
+  for (const x of [n, ...store.descendants(n.id)]) for (const s of x.symbols || []) ids.add(s.id);
+  return { id: n.id, path: store.pathOf(n), symbols: [...ids] };
+});
 
 async function registerTools() {
   try {
