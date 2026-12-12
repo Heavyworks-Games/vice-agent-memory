@@ -498,3 +498,187 @@ textarea:focus {
 .counter.over {
   color: var(--danger);
 }
+
+/* ---- graph view */
+.seg {
+  display: flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.seg button {
+  border: 0;
+  border-radius: 0;
+}
+.seg button.on {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.graph {
+  display: none;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+}
+body[data-view='graph'] .graph {
+  display: block;
+}
+body[data-view='graph'] .side {
+  display: none;
+}
+body[data-view='graph'] .detail {
+  flex: none;
+  width: min(460px, 42%);
+}
+#graphSvg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+#graphSvg:active {
+  cursor: grabbing;
+}
+.g-edge {
+  stroke: var(--border-strong);
+  stroke-width: 1.2;
+}
+.g-edge.link {
+  stroke: var(--accent);
+  stroke-dasharray: 5 4;
+  opacity: 0.32;
+}
+.g-edge.link.hot {
+  opacity: 0.9;
+}
+.g-edge.code {
+  stroke: var(--muted);
+  stroke-dasharray: 1.5 3.5;
+  opacity: 0.3;
+}
+.g-edge.code.hot {
+  opacity: 0.9;
+}
+.g-edge.dim,
+.g-edge.faded {
+  opacity: 0.08;
+}
+.g-node {
+  cursor: pointer;
+}
+.g-node .g-dot {
+  stroke-width: 1.5;
+}
+.g-node.sel .g-dot {
+  stroke: var(--text);
+  stroke-width: 2.5;
+}
+.g-node.dim,
+.g-node.faded {
+  opacity: 0.22;
+}
+.g-stale {
+  fill: none;
+  stroke: var(--danger);
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+}
+.g-label {
+  fill: var(--text2);
+  font-size: 10.5px;
+  text-anchor: middle;
+  pointer-events: none;
+  paint-order: stroke;
+  stroke: var(--bg);
+  stroke-width: 3px;
+}
+.g-label.top {
+  fill: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.g-tools {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  gap: 6px;
+}
+.g-tools input {
+  width: 240px;
+}
+.g-legend {
+  position: absolute;
+  left: 10px;
+  bottom: 30px;
+  display: flex;
+  gap: 14px;
+  font-size: 11px;
+  color: var(--text2);
+  background: color-mix(in srgb, var(--panel) 85%, transparent);
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+.g-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.g-legend .l {
+  width: 18px;
+  height: 0;
+  border-top: 1.5px solid var(--border-strong);
+}
+.g-legend .l.link {
+  border-top: 1.5px dashed var(--accent);
+}
+.g-legend .l.code {
+  border-top: 1.5px dotted var(--muted);
+}
+.g-legend .ring {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--danger);
+}
+.g-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.g-file {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  font-size: 10.5px;
+  color: var(--muted);
+  cursor: copy;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tcount {
+  margin-left: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+  background: var(--elevated);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+.twisty {
+  width: 18px;
+  font-size: 12px;
+}
+.g-edge.hot {
+  stroke-width: 1.8;
+}
+.g-edge.part.hot {
+  stroke: var(--text2);
+}

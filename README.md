@@ -32,8 +32,13 @@ Intel. Without Code Intel the memory still works, just without links and stale m
 
 ## The tab
 
-Browse the tree (one level at a time), read and edit nodes, add parts, see stale nodes and mark
-them reviewed. Each code base has its own memory, stored as one JSON file in the module's data.
+**Graph:** every node at once, colored by system. Lines show what is part of what, "see also" links
+and notes about the same code; stale nodes get a red ring. Hover or click a node to light up its
+neighbors; drag, zoom, search. **Tree:** the same nodes as an outline with part counts.
+
+Click a node to read it: note, linked code, parts, links both ways and other notes about the same
+code. Edit, add parts, mark reviewed. Each code base has its own memory, one JSON file in the
+module's data (its path is shown under the graph).
 
 ## Requirements
 

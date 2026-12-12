@@ -44,7 +44,7 @@ function say(text, bad = false) {
   if (text && !bad) noticeTimer = setTimeout(() => (n.hidden = true), 6000);
 }
 
-const ui = { root: '', selected: null, open: new Set(), fresh: {} };
+const ui = { root: '', selected: null, open: new Set(), fresh: {}, view: localStorage.getItem('view') || 'graph', graph: null, opened: '' };
 
 // ------------------------------------------------------------------ roots
 
@@ -62,13 +62,21 @@ async function loadState() {
 // ------------------------------------------------------------------ tree
 
 async function renderTree() {
+  await renderTreeOnly();
+  if (ui.view === 'graph') await renderGraph();
+}
+
+async function renderTreeOnly() {
   const box = $('tree');
   if (!ui.root) {
     box.replaceChildren();
     return;
   }
   const top = await api('children', ui.root, null);
-  $('facts').textContent = '';
+  if (ui.opened !== ui.root) {
+    ui.opened = ui.root;
+    for (const t of top) ui.open.add(t.id);
+  }
   box.replaceChildren(...(await Promise.all(top.map((n) => treeNode(n)))));
   if (!top.length) box.replaceChildren(h('div', { class: 'row muted' }, 'Empty. Add a system, or let an agent write one.'));
   checkFresh(top.map((n) => n.id));
@@ -80,9 +88,17 @@ async function treeNode(n) {
   const badge = h('span', { class: 'badge-slot', 'data-id': n.id });
   const row = h(
     'div',
-    { class: `trow${n.id === ui.selected ? ' sel' : ''}`, 'data-id': n.id, onclick: () => select(n.id) },
+    {
+      class: `trow${n.id === ui.selected ? ' sel' : ''}`,
+      'data-id': n.id,
+      onclick: () => {
+        select(n.id);
+        if (n.childCount && !ui.open.has(n.id)) toggle(n, wrap, kids);
+      },
+    },
     h('span', { class: 'twisty', onclick: (e) => { e.stopPropagation(); toggle(n, wrap, kids); } }, n.childCount ? (open ? '▾' : '▸') : ''),
-    h('span', null, n.title),
+    h('span', { class: 'ttitle' }, n.title),
+    n.childCount ? h('span', { class: 'tcount' }, n.childCount) : null,
     badge,
   );
   const wrap = h('div', { class: 'tnode' }, row, kids);
@@ -111,6 +127,42 @@ async function toggle(n, wrap, kids) {
   }
 }
 
+async function renderGraph() {
+  if (!ui.root) return;
+  if (!ui.graph) ui.graph = new MemoryGraph($('graphSvg'), { onSelect: (id) => select(id) });
+  const data = await api('graph', ui.root);
+  $('file').textContent = data.file;
+  $('file').title = 'Where this memory is stored (one JSON file per code base). Click to copy.';
+  $('graphEmpty').hidden = data.nodes.length > 0;
+  ui.graph.setData(data);
+  ui.graph.setSelected(ui.selected);
+  ui.graph.setFresh(ui.fresh);
+  facts(data.nodes.length);
+  try {
+    const r = await api('freshness', ui.root, data.nodes.map((n) => n.id), false);
+    if (r.checked) {
+      Object.assign(ui.fresh, r.map);
+      ui.graph.setFresh(r.map);
+    }
+    facts(data.nodes.length, r.checked);
+  } catch {
+    /* stays unchecked */
+  }
+}
+
+function facts(count, checked) {
+  const stale = Object.values(ui.fresh).filter((f) => f && f.state === 'stale').length;
+  $('facts').textContent = `${count} node${count === 1 ? '' : 's'}${checked === false ? ' · stale marks need Code Intel loaded' : stale ? ` · ${stale} stale` : checked ? ' · all match the code' : ''}`;
+}
+
+function setView(v) {
+  ui.view = v;
+  localStorage.setItem('view', v);
+  document.body.dataset.view = v;
+  for (const b of document.querySelectorAll('[data-view-btn]')) b.classList.toggle('on', b.dataset.viewBtn === v);
+  if (v === 'graph') renderGraph();
+}
+
 function paintBadge(el, id) {
   const f = ui.fresh[id];
   el.replaceChildren(f && f.state === 'stale' ? h('span', { class: 'badge stale' }, 'stale') : '');
@@ -133,6 +185,7 @@ async function checkFresh(ids, start = false) {
 async function select(id) {
   ui.selected = id;
   for (const r of document.querySelectorAll('.trow')) r.classList.toggle('sel', r.dataset.id === id);
+  if (ui.graph && ui.view === 'graph') ui.graph.setSelected(id);
   const n = await api('node', ui.root, id);
   if (!n) return;
   await checkFresh([id]);
@@ -154,7 +207,14 @@ async function select(id) {
     n.symbols.length
       ? h('div', null, h('h3', null, 'Code'), h('div', { class: 'list' }, n.symbols.map((s) => h('div', { class: 'item' }, h('span', { class: 'what' }, missing.has(s.id) ? 'gone' : changed.has(s.id) ? 'changed' : s.kind || ''), h('span', null, `${s.display}  `, h('span', { class: 'muted mono' }, s.file || ''))))))
       : null,
+    n.parts.length
+      ? h('div', null, h('h3', null, `Parts (${n.parts.length})`), h('div', { class: 'list' }, n.parts.map((p) => h('div', { class: 'item', onclick: () => select(p.id) }, h('span', { class: 'what' }, p.childCount ? `${p.childCount} parts` : ''), h('span', null, h('b', null, p.title), h('span', { class: 'muted' }, `  ${p.summary}`))))))
+      : null,
     n.links.length ? h('div', null, h('h3', null, 'See also'), h('div', { class: 'list' }, n.links.map((l) => h('div', { class: 'item', onclick: () => select(l.to) }, h('span', null, l.path))))) : null,
+    n.linkedFrom.length ? h('div', null, h('h3', null, 'Linked from'), h('div', { class: 'list' }, n.linkedFrom.map((l) => h('div', { class: 'item', onclick: () => select(l.id) }, h('span', null, l.path))))) : null,
+    n.sameCode.length
+      ? h('div', null, h('h3', null, 'About the same code'), h('div', { class: 'list' }, n.sameCode.map((o) => h('div', { class: 'item', onclick: () => select(o.id) }, h('span', null, o.path, h('span', { class: 'muted' }, `  ${o.shared.slice(0, 3).join(', ')}${o.shared.length > 3 ? '…' : ''}`))))))
+      : null,
     h(
       'div',
       { class: 'chips', style: 'margin-top:16px' },
@@ -261,6 +321,8 @@ $('root').addEventListener('change', () => {
   ui.root = $('root').value;
   ui.open.clear();
   ui.fresh = {};
+  ui.selected = null;
+  if (ui.graph) ui.graph.nodes = [];
   api('setLast', ui.root);
   renderTree();
 });
@@ -291,6 +353,33 @@ $('search').addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(search, 180);
 });
+
+for (const b of document.querySelectorAll('[data-view-btn]')) b.addEventListener('click', () => setView(b.dataset.viewBtn));
+$('fit').addEventListener('click', () => ui.graph && ui.graph.fit());
+$('file').addEventListener('click', () => {
+  navigator.clipboard.writeText($('file').textContent).then(() => say('Path copied.'), () => {});
+});
+let gsearchTimer = null;
+$('gsearch').addEventListener('input', () => {
+  clearTimeout(gsearchTimer);
+  gsearchTimer = setTimeout(async () => {
+    const text = $('gsearch').value.trim();
+    if (!ui.graph) return;
+    if (!text) return ui.graph.setMatch(null);
+    const r = await api('search', ui.root, text);
+    ui.graph.setMatch(new Set(r.nodes.map((n) => n.id)));
+    $('gsearch').dataset.first = r.nodes[0] ? r.nodes[0].id : '';
+  }, 180);
+});
+$('gsearch').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && $('gsearch').dataset.first) select($('gsearch').dataset.first);
+  if (e.key === 'Escape') {
+    $('gsearch').value = '';
+    ui.graph && ui.graph.setMatch(null);
+  }
+});
+document.body.dataset.view = ui.view;
+for (const b of document.querySelectorAll('[data-view-btn]')) b.classList.toggle('on', b.dataset.viewBtn === ui.view);
 
 if (inVice) {
   let changeTimer = null;

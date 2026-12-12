@@ -12,6 +12,10 @@
         <select id="root" title="Code base"></select>
         <button id="open" class="ghost">Open folder…</button>
       </div>
+      <div class="seg" role="group" aria-label="View">
+        <button data-view-btn="graph" class="ghost">Graph</button>
+        <button data-view-btn="tree" class="ghost">Tree</button>
+      </div>
       <div class="status"><span id="facts" class="facts"></span></div>
       <div class="actions">
         <button id="newTop" class="ghost" title="Add a top-level system">+ System</button>
@@ -20,6 +24,19 @@
     </header>
     <div id="notice" class="notice" hidden></div>
     <main class="main">
+      <section class="graph" id="graphPane">
+        <svg id="graphSvg"></svg>
+        <div class="g-tools">
+          <input id="gsearch" type="search" placeholder="Search… (Enter opens)" autocomplete="off" spellcheck="false" />
+          <button id="fit" class="ghost" title="Show everything">Fit</button>
+        </div>
+        <div class="g-legend">
+          <span><i class="l part"></i>part of</span><span><i class="l link"></i>see also</span><span><i class="l code"></i>same code</span><span><i class="ring"></i>stale</span>
+          <span class="muted">drag to move · wheel to zoom</span>
+        </div>
+        <div id="graphEmpty" class="g-empty" hidden>Empty. Ask an agent to fill the memory (code-memory_write), or add a system.</div>
+        <div id="file" class="g-file mono"></div>
+      </section>
       <aside class="side">
         <input id="search" type="search" placeholder="Search the memory…" autocomplete="off" spellcheck="false" />
         <div id="tree" class="tree"></div>
@@ -33,6 +50,7 @@
         </div>
       </section>
     </main>
+    <script src="graph.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

@@ -324,7 +324,37 @@ const api = {
   node(root, id) {
     const store = storeFor(root);
     const n = store.get(id);
-    return n ? { ...plain(n, store), links: (n.links || []).map((l) => ({ ...l, path: store.get(l.to) ? store.pathOf(store.get(l.to)) : '?' })) } : null;
+    if (!n) return null;
+    const mine = new Set((n.symbols || []).map((s) => s.id));
+    const sameCode = mine.size
+      ? [...store.nodes.values()]
+          .filter((o) => o.id !== n.id && (o.symbols || []).some((s) => mine.has(s.id)))
+          .map((o) => ({ id: o.id, path: store.pathOf(o), shared: o.symbols.filter((s) => mine.has(s.id)).map((s) => s.display) }))
+      : [];
+    const linkedFrom = [...store.nodes.values()].filter((o) => (o.links || []).some((l) => l.to === n.id)).map((o) => ({ id: o.id, path: store.pathOf(o) }));
+    return {
+      ...plain(n, store),
+      links: (n.links || []).map((l) => ({ ...l, path: store.get(l.to) ? store.pathOf(store.get(l.to)) : '?' })),
+      parts: store.children(n.id).map((c) => ({ id: c.id, title: c.title, summary: view.firstSentence(c.summary), childCount: store.children(c.id).length })),
+      sameCode,
+      linkedFrom,
+    };
+  },
+  /** Everything, for the graph view of the tab (agents never get this). */
+  graph(root) {
+    const store = storeFor(root);
+    return {
+      file: store.file,
+      nodes: [...store.nodes.values()].map((n) => ({
+        id: n.id,
+        parent: n.parent || null,
+        title: n.title,
+        path: store.pathOf(n),
+        summary: view.firstSentence(n.summary, 160),
+        symbols: (n.symbols || []).map((s) => ({ id: s.id })),
+        links: n.links || [],
+      })),
+    };
   },
   async freshness(root, ids, start) {
     const store = storeFor(root);
